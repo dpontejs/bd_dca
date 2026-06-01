@@ -1,6 +1,6 @@
 import streamlit as st
 import sys, os
-from datetime import datetime
+from datetime import datetime, timedelta
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from db import execute_read, execute_query
 
@@ -16,48 +16,67 @@ with tab_inserir:
     if not pacientes or not medicos:
         st.warning("Cadastre pacientes e médicos antes de criar agendamentos.")
     else:
-        with st.form("form_agendamento"):
-            paciente_sel = st.selectbox(
-                "Paciente",
-                options=pacientes,
-                format_func=lambda p: p["nome"],
-            )
-            medico_sel = st.selectbox(
-                "Médico",
-                options=medicos,
-                format_func=lambda m: f"{m['nome']} ({m['especialidade']})",
-            )
-            data = st.date_input("Data")
-            hora = st.time_input("Horário")
-            submitted = st.form_submit_button("Agendar")
+        medico_sel = st.selectbox(
+            "Médico",
+            options=medicos,
+            format_func=lambda m: f"{m['nome']} ({m['especialidade']})",
+            key="medico_novo"
+        )
 
-            if submitted:
-                data_hora = datetime.combine(data, hora)
-                try:
-                    execute_query(
-                        "INSERT INTO agendamento (paciente_id, medico_id, data_hora, status) VALUES (%s, %s, %s, 'RESERVADO')",
-                        (paciente_sel["id"], medico_sel["id"], data_hora),
-                    )
-                    st.success("Agendamento criado!")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro: {e}")
+        horarios = []
+        if medico_sel:
+            horarios = execute_read(
+                "SELECT id, data_hora FROM horario_disponivel WHERE medico_id = %s AND is_ocupado = FALSE ORDER BY data_hora",
+                (medico_sel["id"],)
+            )
+
+        if not horarios:
+            st.info("Nenhum horário disponível para este médico. Cadastre horários na página de Médicos.")
+        else:
+            with st.form("form_agendamento"):
+                paciente_sel = st.selectbox(
+                    "Paciente",
+                    options=pacientes,
+                    format_func=lambda p: p["nome"],
+                )
+                horario_sel = st.selectbox(
+                    "Horário disponível",
+                    options=horarios,
+                    format_func=lambda h: h["data_hora"].strftime("%d/%m/%Y %H:%M"),
+                )
+                submitted = st.form_submit_button("Agendar")
+
+                if submitted:
+                    try:
+                        execute_query(
+                            "INSERT INTO agendamento (horario_id, paciente_id, status) VALUES (%s, %s, 'RESERVADO')",
+                            (horario_sel["id"], paciente_sel["id"]),
+                        )
+                        execute_query(
+                            "UPDATE horario_disponivel SET is_ocupado = TRUE WHERE id = %s",
+                            (horario_sel["id"],)
+                        )
+                        st.success("Agendamento criado!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
 
 with tab_listar:
     filtro_status = st.selectbox("Filtrar por status", ["Todos", "RESERVADO", "CONFIRMADO", "CANCELADO"])
 
     sql = """
         SELECT a.id, p.nome as paciente, m.nome as medico, m.especialidade,
-               a.data_hora, a.status
+               h.data_hora, a.status
         FROM agendamento a
         JOIN paciente p ON a.paciente_id = p.id
-        JOIN medico m ON a.medico_id = m.id
+        JOIN horario_disponivel h ON a.horario_id = h.id
+        JOIN medico m ON h.medico_id = m.id
     """
     params = ()
     if filtro_status != "Todos":
         sql += " WHERE a.status = %s"
         params = (filtro_status,)
-    sql += " ORDER BY a.data_hora DESC"
+    sql += " ORDER BY h.data_hora DESC"
 
     agendamentos = execute_read(sql, params)
 
@@ -78,8 +97,16 @@ with tab_listar:
                 with col2:
                     if a["status"] != "CANCELADO" and st.button("Cancelar", key=f"canc_{a['id']}"):
                         execute_query("UPDATE agendamento SET status='CANCELADO' WHERE id=%s", (a["id"],))
+                        execute_query(
+                            "UPDATE horario_disponivel SET is_ocupado=FALSE WHERE id=(SELECT horario_id FROM agendamento WHERE id=%s)",
+                            (a["id"],)
+                        )
                         st.rerun()
                 with col3:
                     if st.button("Remover", key=f"del_{a['id']}", type="secondary"):
+                        execute_query(
+                            "UPDATE horario_disponivel SET is_ocupado=FALSE WHERE id=(SELECT horario_id FROM agendamento WHERE id=%s)",
+                            (a["id"],)
+                        )
                         execute_query("DELETE FROM agendamento WHERE id=%s", (a["id"],))
                         st.rerun()
