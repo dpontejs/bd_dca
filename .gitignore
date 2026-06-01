@@ -2,5 +2,5 @@ venv/
 __pycache__/
 *.pyc
 .env
-data/cnes/*.csv
+data/cnes/
 .streamlit/secrets.toml
